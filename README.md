@@ -47,7 +47,7 @@ tapped, through Google's in-app update library, which is proprietary).
 
 ## Build
 
-Requirements: JDK 21 and the Android SDK (platform 37, build tools 36).
+Requirements: JDK 21 and the Android SDK (platform 37.1, build tools 36).
 
 ```sh
 ./gradlew assembleDebug            # app/build/outputs/apk/<flavor>/debug/
