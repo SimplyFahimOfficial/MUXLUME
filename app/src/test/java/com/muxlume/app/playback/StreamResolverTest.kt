@@ -24,6 +24,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.security.UnrecoverableKeyException
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = android.app.Application::class)
@@ -99,6 +100,24 @@ class StreamResolverTest {
         assertThat(Thread.currentThread()).isSameInstanceAs(caller) // resumes there, so the service's maps stay main-thread-only
         assertThat(openedOn).isNotNull()
         assertThat(openedOn).isNotSameInstanceAs(Looper.getMainLooper().thread)
+    }
+
+    @Test
+    fun `an unreadable alternate login is unavailable and can be retried after it recovers`(): Unit = runBlocking {
+        val source = xtream()
+        db.items().insertAll(listOf(item(source, "live:1", remoteId = "1")))
+        var readable = false
+        val box = object : SecretBox() {
+            override fun open(sealed: String): String {
+                if (!readable) throw UnrecoverableKeyException("Synthetic credentials")
+                return PlainBox().open(sealed)
+            }
+        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val resolver = StreamResolver(db, SourceRepository(db, Http.client(), box, context.contentResolver, context.resources, EpgLinker(db)))
+        assertThat(resolver.resolve(source, "live:1", null, true)).isNull()
+        readable = true
+        assertThat(resolver.resolve(source, "live:1", null, true)).isNotNull()
     }
 
     @Test

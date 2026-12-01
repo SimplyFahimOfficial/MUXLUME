@@ -9,6 +9,9 @@ import com.muxlume.app.data.db.SourceEntity
 import com.muxlume.app.data.db.SourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.ProviderException
 
 /** What it takes to open a stream: the URL (which may carry credentials), the playlist's headers and its HTTP setting. */
 class ResolvedStream(val url: String, val headers: Map<String, String>, val policy: HttpPolicy) {
@@ -38,20 +41,34 @@ class StreamResolver(private val db: MuxlumeDatabase, private val sources: Sourc
     private suspend fun episodeStream(source: SourceEntity, episode: Pair<String, String>, parentKey: String?, unlocked: Boolean): Pair<String, Map<String, String>>? {
         if (source.type != SourceType.XTREAM) return null
         db.items().byKey(source.id, parentKey ?: return null, unlocked) ?: return null
-        return sources.xtreamApi(source).episodeUrl(episode.first, episode.second) to emptyMap()
+        val api = xtreamApi(source) ?: return null
+        return api.episodeUrl(episode.first, episode.second) to emptyMap()
     }
 
     private suspend fun itemStream(source: SourceEntity, key: String, unlocked: Boolean): Pair<String, Map<String, String>>? {
         val item = db.items().byKey(source.id, key, unlocked) ?: return null
         val url = when (source.type) {
             SourceType.XTREAM -> {
-                val api = sources.xtreamApi(source)
                 val id = item.remoteId ?: return null
+                val api = xtreamApi(source) ?: return null
                 if (item.kind == ItemKind.LIVE) api.liveUrl(id, source.liveExtension ?: "ts") else api.movieUrl(id, item.extension ?: "mp4")
             }
             else -> item.url ?: return null
         }
         val headers = item.headers?.lines()?.mapNotNull { l -> l.split('\t', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }?.toMap().orEmpty()
         return url to headers
+    }
+
+    // Credentials may be corrupt or no longer decryptable with this device's key.
+    private fun xtreamApi(source: SourceEntity) = try {
+        sources.xtreamApi(source)
+    } catch (_: GeneralSecurityException) {
+        null
+    } catch (_: ProviderException) {
+        null
+    } catch (_: IOException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
     }
 }

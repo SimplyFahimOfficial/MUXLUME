@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
+import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -108,6 +109,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionResult
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.compose.ContentFrame
 import com.muxlume.app.MainActivity
@@ -115,6 +118,11 @@ import com.muxlume.app.container
 import com.muxlume.app.core.net.CleartextBlockedException
 import com.muxlume.app.data.AppSettings
 import com.muxlume.app.playback.MediaIds
+import com.muxlume.app.playback.CANCEL_SERVER_SWITCH
+import com.muxlume.app.playback.RETRY_STREAM
+import com.muxlume.app.playback.SERVER_ID
+import com.muxlume.app.playback.SWITCH_SERVER
+import com.muxlume.app.playback.isUnavailable
 import com.muxlume.app.playback.primaryId
 import com.muxlume.app.data.db.ItemKind
 import com.muxlume.app.ui.components.LiveBadge
@@ -126,14 +134,15 @@ import com.muxlume.app.ui.theme.MuxTheme
 import com.muxlume.app.ui.theme.SectionLabel
 import com.muxlume.app.ui.theme.Speed
 import com.muxlume.app.playback.ChannelList
-import com.muxlume.app.ui.playChannel
 import com.muxlume.app.recording.RecordingService
 import com.muxlume.app.ui.guide.NowNextLine
 import com.muxlume.app.ui.guide.RecordingPrompt
 import com.muxlume.app.ui.guide.recordingMessage
 import com.muxlume.app.ui.guide.rememberNowNext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 
 /** Snapshot of the controller state the screen needs, updated by one listener. */
@@ -147,6 +156,7 @@ private class PlayerUi {
     var isPlaying by mutableStateOf(false)
     var state by mutableIntStateOf(Player.STATE_IDLE)
     var error by mutableStateOf<PlaybackException?>(null)
+    var unavailable by mutableStateOf(false)
     var live by mutableStateOf(true)
     var duration by mutableLongStateOf(0L)
     var position by mutableLongStateOf(0L)
@@ -165,6 +175,7 @@ private class PlayerUi {
         isPlaying = p.isPlaying
         state = p.playbackState
         error = p.playerError
+        unavailable = p.currentMediaItem?.isUnavailable == true
         live = p.currentMediaItem?.let { MediaIds.kindOf(it) == ItemKind.LIVE } ?: true
         duration = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         position = p.currentPosition
@@ -189,7 +200,17 @@ fun PlayerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val res = LocalResources.current
     val activity = context as? MainActivity
-    val player by produceState<Player?>(null) { value = runCatching { context.container.player() }.getOrNull() }
+    val player by produceState<MediaController?>(null) {
+        value = try {
+            context.container.player()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
     val inPip by (activity?.inPictureInPicture ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsStateWithLifecycle()
     val settings by context.container.settings.settings.collectAsStateWithLifecycle(AppSettings())
     val ui = remember { PlayerUi() }
@@ -206,7 +227,8 @@ fun PlayerScreen(onBack: () -> Unit) {
     val runningId by remember(channel) { channel?.let { (s, k) -> context.container.db.recordings().runningFor(s, k) } ?: flowOf(null) }.collectAsStateWithLifecycle(null)
     var numberPad by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf<ChannelList?>(null) }
-    var servers by remember { mutableStateOf(false) }
+    var serversFor by remember { mutableStateOf<String?>(null) }
+    var switching by remember { mutableStateOf(false) }
     val number = remember { NumberEntry() }
     var current by remember { mutableStateOf<String?>(null) }
     var previous by remember { mutableStateOf<String?>(null) }
@@ -232,7 +254,21 @@ fun PlayerScreen(onBack: () -> Unit) {
     }
 
     val p = player
+    val chosen = ui.primaryId
+    val servers = chosen != null && serversFor == chosen
+    val showChoices = servers || ui.live && ui.error != null
+    val choices = if (chosen != null && showChoices) rememberServerChoices(chosen) else null
     fun toast(id: Int, vararg args: Any) = Toast.makeText(context, res.getString(id, *args), Toast.LENGTH_SHORT).show()
+
+    fun cancelSwitch() {
+        if (switching) p?.sendCustomCommand(CANCEL_SERVER_SWITCH, Bundle.EMPTY)
+    }
+
+    fun leave() {
+        cancelSwitch()
+        if (!settings.backgroundPlayback) p?.pause()
+        onBack()
+    }
 
     fun goTo(n: Int) {
         if (p == null) return
@@ -273,7 +309,10 @@ fun PlayerScreen(onBack: () -> Unit) {
             override fun onEvents(player: Player, events: Player.Events) = ui.read(player)
         }
         p.addListener(listener)
-        onDispose { p.removeListener(listener) }
+        onDispose {
+            if (switching) p.sendCustomCommand(CANCEL_SERVER_SWITCH, Bundle.EMPTY)
+            p.removeListener(listener)
+        }
     }
     // Position ticks only while the bar is visible and something is playing.
     LaunchedEffect(p, controls, ui.isPlaying) {
@@ -320,8 +359,7 @@ fun PlayerScreen(onBack: () -> Unit) {
     }
     BackHandler {
         if (number.digits.isNotEmpty()) { number.clear(); return@BackHandler }
-        if (!settings.backgroundPlayback) p?.pause()
-        onBack()
+        leave()
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
@@ -377,10 +415,13 @@ fun PlayerScreen(onBack: () -> Unit) {
                         .semantics { liveRegion = LiveRegionMode.Polite; contentDescription = typed },
                 )
             }
-            ui.error?.let { e ->
+            val error = ui.error
+            if (error != null) {
                 ErrorPanel(
-                    e, onRetry = { p?.prepare(); p?.play() }, onBack = onBack, modifier = Modifier.align(Alignment.Center),
-                    onServers = if (ui.live && channel != null) ({ servers = true }) else null,
+                    message = if (ui.unavailable) stringResource(R.string.player_server_unavailable) else explain(error, res),
+                    onRetry = { p?.sendCustomCommand(RETRY_STREAM, Bundle.EMPTY) },
+                    onBack = ::leave, modifier = Modifier.align(Alignment.Center),
+                    onServers = if (choices?.primary != null && (choices.hasAlternatives || ui.mediaId != chosen)) ({ serversFor = chosen }) else null,
                 )
             }
             AnimatedVisibility(
@@ -391,12 +432,12 @@ fun PlayerScreen(onBack: () -> Unit) {
                 Controls(
                     ui, p,
                     scaleLabel = stringResource(scales[scaleIndex].second),
-                    onBack = { if (!settings.backgroundPlayback) p?.pause(); onBack() },
+                    onBack = ::leave,
                     onScale = { scaleIndex = (scaleIndex + 1) % scales.size; poke() },
                     onPip = { if (activity?.enterPip() != true) Toast.makeText(context, res.getString(R.string.player_picture_in_picture_isn_t), Toast.LENGTH_LONG).show() },
                     onRotate = { portrait = !portrait; poke() },
                     onOptions = { sheet = true },
-                    onServers = if (channel != null) ({ servers = true; poke() }) else null,
+                    onServers = if (channel != null && !switching) ({ serversFor = chosen; poke() }) else null,
                     onNumberPad = { numberPad = true },
                     onChannels = if (channel != null) ({ openPicker(); poke() }) else null,
                     onPrevious = if (previous != null) ({ goToPrevious(); poke() }) else null,
@@ -407,18 +448,29 @@ fun PlayerScreen(onBack: () -> Unit) {
             }
         }
 
-        val chosen = ui.primaryId
-        if (servers && chosen != null) {
+        if (servers && choices != null) {
             ServersSheet(
-                primaryId = chosen, playingId = ui.mediaId,
+                primaryId = chosen, playingId = ui.mediaId, choices = choices,
                 onPlay = { item ->
-                    servers = false
-                    if (p != null) scope.launch {
-                        val list = context.currentList(p, context.container.lock.unlockedNow())
-                        context.playChannel(item, list, primary = chosen.takeIf { it != MediaIds.of(item.sourceId, item.stableKey) })
+                    if (p != null && !switching && serversFor == chosen) {
+                        serversFor = null
+                        switching = true
+                        scope.launch {
+                            try {
+                                val args = Bundle().apply {
+                                    putString(MediaIds.EXTRA_PRIMARY, chosen)
+                                    putString(SERVER_ID, MediaIds.of(item.sourceId, item.stableKey))
+                                }
+                                if (p.sendCustomCommand(SWITCH_SERVER, args).await().resultCode != SessionResult.RESULT_SUCCESS) {
+                                    toast(R.string.player_server_unavailable)
+                                }
+                            } finally {
+                                switching = false
+                            }
+                        }
                     }
                 },
-                onDismiss = { servers = false; poke() },
+                onDismiss = { serversFor = null; poke() },
             )
         }
 
@@ -556,14 +608,14 @@ private fun Controls(
 }
 
 @Composable
-private fun ErrorPanel(e: PlaybackException, onRetry: () -> Unit, onBack: () -> Unit, modifier: Modifier, onServers: (() -> Unit)?) {
+private fun ErrorPanel(message: String, onRetry: () -> Unit, onBack: () -> Unit, modifier: Modifier, onServers: (() -> Unit)?) {
     Column(
         modifier.padding(24.dp).clip(Mux.CardShape).background(MuxTheme.Surface).padding(24.dp).semantics { liveRegion = LiveRegionMode.Polite },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(stringResource(R.string.player_can_t_play_this_stream), style = MaterialTheme.typography.titleLarge, color = MuxTheme.TextPrimary)
         Spacer(Modifier.height(8.dp))
-        Text(explain(e, LocalResources.current), style = MaterialTheme.typography.bodyMedium, color = MuxTheme.TextSecondary)
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = MuxTheme.TextSecondary)
         Spacer(Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SecondaryButton(stringResource(R.string.player_back), onBack)

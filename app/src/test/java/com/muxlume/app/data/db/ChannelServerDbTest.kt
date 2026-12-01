@@ -90,6 +90,17 @@ class ChannelServerDbTest {
     private val finder get() = AlternativeFinder(db)
 
     @Test
+    fun `a failed search index query leaves saved servers available`(): Unit = runBlocking {
+        add(live(a, "one", "BBC One"), live(b, "alt", "BBC One"))
+        db.channelServers().add(a, "one", b, "alt")
+        db.openHelper.writableDatabase.execSQL("DROP TABLE items_fts")
+
+        val channel = db.items().byKey(a, "one", true)!!
+        assertThat(finder.find(channel, true)).isEmpty()
+        assertThat(servers()).containsExactly("alt")
+    }
+
+    @Test
     fun `same names come before similar ones, other playlists before the same one, and each tier by closeness`(): Unit = runBlocking {
         add(
             live(a, "one", "BBC One HD", position = 0),

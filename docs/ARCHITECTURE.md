@@ -100,6 +100,10 @@ retries network errors three times (2/4/8 s) and rejoins live streams that fell 
 Background playback: off by default; leaving the player pauses unless PiP is active. When enabled,
 the media notification keeps playback going.
 
+Live TV offers Categories, All and Favorites above one lazy list. Categories keeps one expanded
+group per playlist and pages only that group's channels. Channel up/down uses the filter and sort
+order in effect when the channel was picked.
+
 ## Alternative servers
 
 `ChannelNames` (pure) normalises a name (NFKD, no accents or case, no bracketed text, a leading ISO country code only when a `:`,
@@ -116,10 +120,16 @@ and go when either playlist is deleted; `ChannelServerDao.forChannel` joins `vis
 the Servers sheet, channel up/down, the previous-channel control and watch history are anchored to it (history is not written for a
 server that is not the chosen channel).
 
+The picker sends IDs to the service, which validates the current selection and resolves the other
+server before replacing the current stream. A newer request or leaving the player can cancel a
+pending switch. If name discovery fails, saved servers remain available.
+
 `PlaybackService.Recovery` tries another server after the existing retries are used up (or for an error that is not retried), when the
 setting is on: `FailoverPlan` picks the next of the saved servers then the SAME alternatives, never one tried before and at most 3 per
 failure; the item is resolved through `resolve`, so its own playlist's login and HTTP setting apply; a server gets one retry instead of three.
-The counters reset when the user starts playback. Nothing but the playlist's name is shown, never a URL. Trying a server connects to that
+Recovery checks that the same item is still failing before applying a delayed retry or alternate.
+The counters reset when the user starts playback or explicitly taps Retry, which resolves the stream
+again. The error panel uses app text and Media3 error codes. Trying a server connects to that
 playlist's own provider, as playing it would.
 
 ## Default languages
