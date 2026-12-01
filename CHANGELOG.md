@@ -93,6 +93,7 @@ workflow requires a `## [x.y.z]` section for the version being tagged.
 - Personal GitHub and Instagram links from the Support screen.
 
 ### Changed
+- Builds now require Android SDK platform 37.1 for Compose 1.13.
 - HTTP permission is now per source: one source allowing HTTP no longer lets other sources use it.
 - Imports no longer block the app: new lists are staged and swapped in at the end.
 - Long channel, movie and series lists load in pages.
