@@ -132,8 +132,8 @@ failure; the item is resolved through `resolve`, so its own playlist's login and
 Recovery checks that the same item is still failing before applying a delayed retry or alternate.
 HLS detection and live-window rejoin can prepare a paused player. Delayed network retries and
 automatic server changes run while playback is requested. A manual Retry resolves the stream again
-and resets automatic recovery once the resolution succeeds. A failed manual selection leaves
-automatic recovery scheduled. The error panel uses app text and Media3 error codes.
+and resets automatic recovery once the resolution succeeds. Automatic recovery waits for pending
+manual selections and resumes if one fails. The error panel uses app text and Media3 error codes.
 
 ## Default languages
 

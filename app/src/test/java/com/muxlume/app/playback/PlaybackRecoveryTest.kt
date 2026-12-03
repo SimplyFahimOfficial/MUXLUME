@@ -23,6 +23,7 @@ import com.muxlume.app.data.db.ItemEntity
 import com.muxlume.app.data.db.ItemKind
 import com.muxlume.app.data.db.SourceEntity
 import com.muxlume.app.data.db.SourceType
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -37,10 +38,12 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @UnstableApi
@@ -56,6 +59,7 @@ class PlaybackRecoveryTest {
     private lateinit var primary: ItemEntity
     private lateinit var alternates: List<ItemEntity>
     private val playable = ConcurrentHashMap.newKeySet<String>()
+    private val releaseManifest = CountDownLatch(1)
     @Volatile private var disconnectPrimary = false
 
     @Before
@@ -64,6 +68,7 @@ class PlaybackRecoveryTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
                 requests += path
+                if (path == "/blocked.m3u8") releaseManifest.await(15, TimeUnit.SECONDS)
                 return when {
                     path in playable -> MockResponse.Builder().addHeader("Content-Type", "audio/wav").body(Buffer().write(wave())).build()
                     path == "/primary.wav" && disconnectPrimary -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
@@ -91,6 +96,7 @@ class PlaybackRecoveryTest {
 
     @After
     fun tearDown() {
+        releaseManifest.countDown()
         if (::controller.isInitialized) controller.release()
         service.destroy()
         server.close()
@@ -235,6 +241,30 @@ class PlaybackRecoveryTest {
         assertThat(result(select(alternates.last()))).isEqualTo(SessionError.ERROR_BAD_VALUE)
         playable += "/primary.wav"
         await { controller.isPlaying && controller.currentMediaItem?.mediaId == id(primary) }
+    }
+
+    @Test
+    fun `automatic failover waits for a pending manual request and resumes after it fails`() {
+        runBlocking { app.container.settings.setFailover(true) }
+        playable += "/alt1.wav"
+        setPrimaryUrl(server.url("/blocked.m3u8").toString())
+        play()
+        await { "/blocked.m3u8" in requests }
+
+        // Hold the service's manual request while the real streaming error arrives.
+        val manualRequest = Job()
+        ReflectionHelpers.setField(service.get(), "serverJob", manualRequest)
+        releaseManifest.countDown()
+        await { controller.playerError != null }
+        repeat(10) {
+            shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+            Thread.sleep(20)
+        }
+        assertThat(requests).containsExactly("/blocked.m3u8")
+        assertThat(controller.currentMediaItem?.mediaId).isEqualTo(id(primary))
+
+        manualRequest.complete()
+        await { controller.isPlaying && controller.currentMediaItem?.mediaId == id(alternates.first()) }
     }
 
     @Test

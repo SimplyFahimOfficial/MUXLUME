@@ -370,6 +370,7 @@ class PlaybackService : MediaSessionService() {
             retryJob?.cancel()
             // Media3 reports the error as it dispatches the transition to idle. Recover on the next main-loop turn.
             retryJob = scope.launch(Dispatchers.Main) {
+                awaitManualRequest()
                 if (player.currentMediaItem !== failed || player.playerError !== error) return@launch
                 try {
                     recover(error, failed)
@@ -396,6 +397,7 @@ class PlaybackService : MediaSessionService() {
             if (network && retries < budget) {
                 retries++
                 delay(2_000L shl (retries - 1))
+                awaitManualRequest()
                 if (player.currentMediaItem === failed && player.playerError === error && player.playWhenReady) player.prepare()
                 return
             }
@@ -424,6 +426,14 @@ class PlaybackService : MediaSessionService() {
         failoverAttempts = 0
     }
 
+    /** A successful manual request cancels recovery. If it fails, recovery can continue for the same item. */
+    private suspend fun awaitManualRequest() {
+        while (true) {
+            val pending = serverJob?.takeIf { it.isActive } ?: return
+            pending.join()
+        }
+    }
+
     /**
      * A live channel failed for good: switch to its next saved server, then to channels of the same name in other playlists
      * (never a merely similar one: that could be a different channel), at most [FailoverPlan.MAX_ATTEMPTS] per failure and never one
@@ -439,6 +449,7 @@ class PlaybackService : MediaSessionService() {
         val same = finder.find(primary, unlocked).filter { it.tier == ChannelNames.Tier.SAME }
         val (item, resolved) = nextResolvedServer(primary, list, saved + same.map { it.item }) ?: return
         val playlist = same.firstOrNull { it.item.id == item.id }?.sourceName ?: container.db.sources().get(item.sourceId)?.name.orEmpty()
+        awaitManualRequest()
         if (exoPlayer.currentMediaItem === failed && exoPlayer.playerError === error && exoPlayer.playWhenReady) {
             failoverAttempts++
             saveHistoryLater(exoPlayer)
