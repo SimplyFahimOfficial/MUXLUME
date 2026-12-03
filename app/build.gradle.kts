@@ -10,6 +10,7 @@ plugins {
 android {
     namespace = "com.muxlume.app"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.muxlume.app"
