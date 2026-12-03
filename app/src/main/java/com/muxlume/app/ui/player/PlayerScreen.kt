@@ -110,7 +110,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
-import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionCommand
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.compose.ContentFrame
 import com.muxlume.app.MainActivity
@@ -194,22 +194,27 @@ private val RECORD_LENGTHS = listOf(30L to R.string.recording_length_30m, 60L to
 
 private val scales = listOf(ContentScale.Fit to R.string.player_fit, ContentScale.Crop to R.string.player_fill, ContentScale.FillBounds to R.string.player_stretch)
 
+/** Controller requests cross a service boundary and can fail if the connection goes away. */
+private suspend fun <T> playerRequest(request: suspend () -> T): T? = try {
+    request()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val res = LocalResources.current
     val activity = context as? MainActivity
-    val player by produceState<MediaController?>(null) {
-        value = try {
-            context.container.player()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: SecurityException) {
-            null
-        } catch (_: IllegalStateException) {
-            null
-        }
+    var connectionAttempt by remember { mutableIntStateOf(0) }
+    var connectionFailed by remember { mutableStateOf(false) }
+    val player by produceState<MediaController?>(null, connectionAttempt) {
+        connectionFailed = false
+        value = playerRequest { context.container.player() }
+        connectionFailed = value == null
     }
     val inPip by (activity?.inPictureInPicture ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsStateWithLifecycle()
     val settings by context.container.settings.settings.collectAsStateWithLifecycle(AppSettings())
@@ -228,7 +233,8 @@ fun PlayerScreen(onBack: () -> Unit) {
     var numberPad by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf<ChannelList?>(null) }
     var serversFor by remember { mutableStateOf<String?>(null) }
-    var switching by remember { mutableStateOf(false) }
+    val switchingState = remember { mutableStateOf(false) }
+    var switching by switchingState
     val number = remember { NumberEntry() }
     var current by remember { mutableStateOf<String?>(null) }
     var previous by remember { mutableStateOf<String?>(null) }
@@ -261,7 +267,24 @@ fun PlayerScreen(onBack: () -> Unit) {
     fun toast(id: Int, vararg args: Any) = Toast.makeText(context, res.getString(id, *args), Toast.LENGTH_SHORT).show()
 
     fun cancelSwitch() {
-        if (switching) p?.sendCustomCommand(CANCEL_SERVER_SWITCH, Bundle.EMPTY)
+        if (switchingState.value && p?.isConnected == true) p.sendCustomCommand(CANCEL_SERVER_SWITCH, Bundle.EMPTY)
+    }
+
+    fun requestChange(command: SessionCommand, args: Bundle, failureMessage: Int) {
+        if (p == null || switching) return
+        switching = true
+        scope.launch {
+            try {
+                val result = playerRequest { p.sendCustomCommand(command, args).await() }
+                // Media3 reports cancellation as an informational result.
+                if (result == null || result.resultCode < 0) toast(failureMessage)
+            } catch (cancelled: CancellationException) {
+                cancelSwitch()
+                throw cancelled
+            } finally {
+                switching = false
+            }
+        }
     }
 
     fun leave() {
@@ -310,7 +333,7 @@ fun PlayerScreen(onBack: () -> Unit) {
         }
         p.addListener(listener)
         onDispose {
-            if (switching) p.sendCustomCommand(CANCEL_SERVER_SWITCH, Bundle.EMPTY)
+            cancelSwitch()
             p.removeListener(listener)
         }
     }
@@ -416,16 +439,25 @@ fun PlayerScreen(onBack: () -> Unit) {
                 )
             }
             val error = ui.error
-            if (error != null) {
+            val errorMessage = when {
+                connectionFailed -> stringResource(R.string.player_connection_failed)
+                error != null && ui.unavailable -> stringResource(R.string.player_server_unavailable)
+                error != null -> explain(error, res)
+                else -> null
+            }
+            if (errorMessage != null) {
                 ErrorPanel(
-                    message = if (ui.unavailable) stringResource(R.string.player_server_unavailable) else explain(error, res),
-                    onRetry = { p?.sendCustomCommand(RETRY_STREAM, Bundle.EMPTY) },
+                    message = errorMessage,
+                    onRetry = {
+                        if (connectionFailed) connectionAttempt++
+                        else requestChange(RETRY_STREAM, Bundle.EMPTY, R.string.player_retry_failed)
+                    },
                     onBack = ::leave, modifier = Modifier.align(Alignment.Center),
                     onServers = if (choices?.primary != null && (choices.hasAlternatives || ui.mediaId != chosen)) ({ serversFor = chosen }) else null,
                 )
             }
             AnimatedVisibility(
-                visible = controls && !inPip && ui.error == null,
+                visible = p != null && controls && !inPip && errorMessage == null,
                 enter = fadeIn(motion.effects(Speed.FAST)),
                 exit = fadeOut(motion.effects()),
             ) {
@@ -454,20 +486,11 @@ fun PlayerScreen(onBack: () -> Unit) {
                 onPlay = { item ->
                     if (p != null && !switching && serversFor == chosen) {
                         serversFor = null
-                        switching = true
-                        scope.launch {
-                            try {
-                                val args = Bundle().apply {
-                                    putString(MediaIds.EXTRA_PRIMARY, chosen)
-                                    putString(SERVER_ID, MediaIds.of(item.sourceId, item.stableKey))
-                                }
-                                if (p.sendCustomCommand(SWITCH_SERVER, args).await().resultCode != SessionResult.RESULT_SUCCESS) {
-                                    toast(R.string.player_server_unavailable)
-                                }
-                            } finally {
-                                switching = false
-                            }
+                        val args = Bundle().apply {
+                            putString(MediaIds.EXTRA_PRIMARY, chosen)
+                            putString(SERVER_ID, MediaIds.of(item.sourceId, item.stableKey))
                         }
+                        requestChange(SWITCH_SERVER, args, R.string.player_server_unavailable)
                     }
                 },
                 onDismiss = { serversFor = null; poke() },

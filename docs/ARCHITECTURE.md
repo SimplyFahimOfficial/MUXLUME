@@ -101,8 +101,9 @@ Background playback: off by default; leaving the player pauses unless PiP is act
 the media notification keeps playback going.
 
 Live TV offers Categories, All and Favorites above one lazy list. Categories keeps one expanded
-group per playlist and pages only that group's channels. Channel up/down uses the filter and sort
-order in effect when the channel was picked.
+group per playlist and pages only that group's channels. Tapping Categories collapses the current
+group. A refresh or lock change clears an expansion when the group disappears. Channel up/down
+uses the filter and sort order in effect when the channel was picked.
 
 ## Alternative servers
 
@@ -122,15 +123,17 @@ server that is not the chosen channel).
 
 The picker sends IDs to the service, which validates the current selection and resolves the other
 server before replacing the current stream. A newer request or leaving the player can cancel a
-pending switch. If name discovery fails, saved servers remain available.
+pending switch. If name discovery fails, saved servers remain available. When an alternate is
+the first server to play successfully, history records the chosen channel.
 
 `PlaybackService.Recovery` tries another server after the existing retries are used up (or for an error that is not retried), when the
 setting is on: `FailoverPlan` picks the next of the saved servers then the SAME alternatives, never one tried before and at most 3 per
 failure; the item is resolved through `resolve`, so its own playlist's login and HTTP setting apply; a server gets one retry instead of three.
 Recovery checks that the same item is still failing before applying a delayed retry or alternate.
-The counters reset when the user starts playback or explicitly taps Retry, which resolves the stream
-again. The error panel uses app text and Media3 error codes. Trying a server connects to that
-playlist's own provider, as playing it would.
+HLS detection and live-window rejoin can prepare a paused player. Delayed network retries and
+automatic server changes run while playback is requested. A manual Retry resolves the stream again
+and resets automatic recovery once the resolution succeeds. A failed manual selection leaves
+automatic recovery scheduled. The error panel uses app text and Media3 error codes.
 
 ## Default languages
 

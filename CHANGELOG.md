@@ -8,6 +8,7 @@ workflow requires a `## [x.y.z]` section for the version being tagged.
 ### Added
 
 - Live TV categories expand inline and load channels in pages. All and Favorites remain available as separate filters.
+  Tap Categories to collapse the current group. Groups removed from the playlist clear their expansion.
 - Hide, rename and pin channels: press and hold a channel in Live TV or the guide. Hidden channels leave
   the lists, search, the guide, channel up/down and recent channels; Settings → Hidden channels brings them
   back one by one or all at once. Pinned channels come first in lists, the guide and channel up/down.

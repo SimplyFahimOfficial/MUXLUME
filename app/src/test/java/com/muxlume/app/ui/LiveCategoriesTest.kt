@@ -38,14 +38,18 @@ class LiveCategoriesTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val db get() = ApplicationProvider.getApplicationContext<MuxlumeApp>().container.db
     private lateinit var nav: NavHostController
+    private var home = 0L
 
     @Before
     fun seed() = runBlocking {
-        val home = source("Home lineup", 302)
+        home = source("Home lineup", 303)
         val away = source("Away lineup", 1)
         db.items().insertAll(
             List(300) { channel(home, it, "Channel %03d".format(it), "Movies") } +
-                listOf(channel(home, 300, "Local News", "General"), channel(home, 301, "Orphan Channel", ""), channel(away, 0, "Backup News", "General")),
+                listOf(
+                    channel(home, 300, "Local News", "General"), channel(home, 301, "Orphan Channel", ""),
+                    channel(home, 302, "Local Sports", "General"), channel(away, 0, "Backup News", "General"),
+                ),
         )
         db.favorites().add(FavoriteEntity(home, "300", 10))
     }
@@ -105,8 +109,10 @@ class LiveCategoriesTest {
 
         compose.onNodeWithText("Home lineup").performClick()
         waitFor("Local News")
+        waitFor("Local Sports")
         compose.onNodeWithText("Favorites").performClick()
         waitFor("Local News")
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("Local Sports").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Channel 000").assertDoesNotExist()
         compose.onNodeWithText("All").performClick()
         waitFor("Channel 000")
@@ -114,5 +120,23 @@ class LiveCategoriesTest {
         waitFor("Ungrouped")
         row("Ungrouped", "Collapsed").performClick()
         waitFor("Orphan Channel")
+        compose.onNodeWithText("Categories").performClick()
+        row("Ungrouped", "Collapsed").assertExists()
+        compose.onNodeWithText("Orphan Channel").assertDoesNotExist()
+    }
+
+    @Test
+    fun `refresh clears a removed category expansion and shows the empty playlist state`() {
+        start()
+        waitFor("General")
+        row("General", "Collapsed").performClick()
+        waitFor("Local News")
+
+        runBlocking { db.items().commitPending(home) }
+        waitFor("Nothing in this list")
+        runBlocking { db.items().insertAll(listOf(channel(home, 0, "Returned News", "General"))) }
+        waitFor("General")
+        row("General", "Collapsed").assertExists()
+        compose.onNodeWithText("Returned News").assertDoesNotExist()
     }
 }

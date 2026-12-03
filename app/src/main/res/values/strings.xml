@@ -585,6 +585,8 @@
     <string name="player_server_remove">Remove</string>
     <string name="player_try_another_server">Change server</string>
     <string name="player_server_unavailable">This stream is unavailable. Try again or refresh its playlist.</string>
+    <string name="player_retry_failed">The stream still couldn’t be restarted.</string>
+    <string name="player_connection_failed">Couldn’t connect to the playback service.</string>
     <string name="recording_used">Recordings use %1$s</string>
     <string name="recording_empty_title">No recordings</string>
     <string name="recording_empty_body">Open a programme in the guide and tap Record.</string>

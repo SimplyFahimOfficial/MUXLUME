@@ -2,6 +2,7 @@ package com.muxlume.app.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -157,10 +158,15 @@ class PlaybackService : MediaSessionService() {
             }
             if (customCommand != SWITCH_SERVER && customCommand != RETRY_STREAM) return super.onCustomCommand(mediaSession, controller, customCommand, args)
             serverJob?.cancel()
+            switchJob?.cancel()
             return scope.future {
                 serverJob = currentCoroutineContext()[Job]
-                val ok = if (customCommand == SWITCH_SERVER) switchServer(args) else retryStream()
-                SessionResult(if (ok) SessionResult.RESULT_SUCCESS else SessionError.ERROR_BAD_VALUE)
+                try {
+                    val ok = if (customCommand == SWITCH_SERVER) switchServer(args) else retryStream()
+                    SessionResult(if (ok) SessionResult.RESULT_SUCCESS else SessionError.ERROR_BAD_VALUE)
+                } catch (_: SQLiteException) {
+                    SessionResult(SessionError.ERROR_UNKNOWN)
+                }
             }
         }
 
@@ -200,7 +206,6 @@ class PlaybackService : MediaSessionService() {
         val current = exoPlayer.currentMediaItem?.takeIf {
             it.primaryId == args.getString(MediaIds.EXTRA_PRIMARY) && MediaIds.kindOf(it) == ItemKind.LIVE
         } ?: return false
-        retryJob?.cancel()
         val unlocked = container.lock.unlockedNow()
         val (primary, list) = container.db.chosenChannel(current, unlocked) ?: return false
         val target = resolveSelectedServer(args.getString(SERVER_ID), primary, list, unlocked)
@@ -222,12 +227,12 @@ class PlaybackService : MediaSessionService() {
     private suspend fun retryStream(): Boolean {
         val current = exoPlayer.currentMediaItem ?: return false
         if (exoPlayer.playerError == null) return false
-        resetRecovery()
         val retry = current.buildUpon().setMediaMetadata(
             current.mediaMetadata.buildUpon().setExtras(Bundle(current.mediaMetadata.extras).apply { remove(EXTRA_UNAVAILABLE) }).build(),
         ).build()
         val resolved = resolve(retry) ?: return false
         if (exoPlayer.currentMediaItem !== current) return false
+        resetRecovery()
         val index = exoPlayer.currentMediaItemIndex
         val position = exoPlayer.currentPosition
         exoPlayer.replaceMediaItem(index, resolved)
@@ -353,16 +358,24 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) retries = 0 else scope.launch { saveHistory(player) }
+            if (isPlaying) {
+                retries = 0
+                val item = player.currentMediaItem ?: return
+                if (item.primaryId != item.mediaId) scope.launch { saveRecoveredChannel(player, item) }
+            } else scope.launch { saveHistory(player) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
             val failed = player.currentMediaItem ?: return
-            if (!player.playWhenReady) return
             retryJob?.cancel()
             // Media3 reports the error as it dispatches the transition to idle. Recover on the next main-loop turn.
             retryJob = scope.launch(Dispatchers.Main) {
-                if (player.currentMediaItem === failed && player.playerError === error && player.playWhenReady) recover(error, failed)
+                if (player.currentMediaItem !== failed || player.playerError !== error) return@launch
+                try {
+                    recover(error, failed)
+                } catch (_: SQLiteException) {
+                    // If failover cannot read the catalog, leave the playback error available for manual recovery.
+                }
             }
         }
 
@@ -374,6 +387,8 @@ class PlaybackService : MediaSessionService() {
                 player.prepare()
                 return
             }
+            // These format and position repairs can prepare a paused player without starting playback.
+            if (!player.playWhenReady) return
             val network = error.errorCode in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                 error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
             // A server tried by failover gets one retry, not three, so three servers do not take a minute.
@@ -453,17 +468,33 @@ class PlaybackService : MediaSessionService() {
     }
 
     private suspend fun saveHistory(player: Player) {
-        // The source may have been deleted meanwhile (foreign key); losing that one position is fine.
-        entryFor(player)?.let { runCatching { container.db.history().upsert(it) } }
+        entryFor(player)?.let { writeHistory(it) }
     }
 
     private fun saveHistoryLater(player: Player) {
         val entry = entryFor(player) ?: return
-        container.appScope.launch(Dispatchers.IO) { runCatching { container.db.history().upsert(entry) } }
+        container.appScope.launch(Dispatchers.IO) { writeHistory(entry) }
     }
 
-    private fun entryFor(player: Player): HistoryEntity? {
-        val item = player.currentMediaItem ?: return null
+    private suspend fun saveRecoveredChannel(player: Player, alternate: MediaItem) {
+        try {
+            val (primary, _) = container.db.chosenChannel(alternate, container.lock.unlockedNow()) ?: return
+            entryFor(player, MediaIds.request(primary))?.let { writeHistory(it) }
+        } catch (_: SQLiteException) {
+            // Playback can continue when its history is unavailable.
+        }
+    }
+
+    private suspend fun writeHistory(entry: HistoryEntity) {
+        try {
+            container.db.history().upsert(entry)
+        } catch (_: SQLiteException) {
+            // The source may have been deleted meanwhile (foreign key).
+        }
+    }
+
+    private fun entryFor(player: Player, item: MediaItem? = player.currentMediaItem): HistoryEntity? {
+        item ?: return null
         if (item.primaryId != item.mediaId || item.isUnavailable) return null
         val (sourceId, _) = MediaIds.parse(item.mediaId) ?: return null
         val kind = MediaIds.kindOf(item)

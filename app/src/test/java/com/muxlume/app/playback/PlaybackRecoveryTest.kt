@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -26,6 +28,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okio.Buffer
 import org.junit.After
 import org.junit.Before
@@ -53,6 +56,7 @@ class PlaybackRecoveryTest {
     private lateinit var primary: ItemEntity
     private lateinit var alternates: List<ItemEntity>
     private val playable = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var disconnectPrimary = false
 
     @Before
     fun setUp() {
@@ -60,10 +64,10 @@ class PlaybackRecoveryTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
                 requests += path
-                return if (path in playable) {
-                    MockResponse.Builder().addHeader("Content-Type", "audio/wav").body(Buffer().write(wave())).build()
-                } else {
-                    MockResponse.Builder().body("Unsupported stream body").build()
+                return when {
+                    path in playable -> MockResponse.Builder().addHeader("Content-Type", "audio/wav").body(Buffer().write(wave())).build()
+                    path == "/primary.wav" && disconnectPrimary -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                    else -> MockResponse.Builder().body("Unsupported stream body").build()
                 }
             }
         }
@@ -122,10 +126,17 @@ class PlaybackRecoveryTest {
         return future.get().resultCode
     }
 
-    private fun play() {
-        controller.setMediaItem(MediaIds.request(primary, ChannelList(ChannelList.Order.NAME, "News")))
+    private fun play(startPaused: Boolean = false) {
+        controller.setMediaItems(listOf(MediaIds.request(primary, ChannelList(ChannelList.Order.NAME, "News"))), 0, C.TIME_UNSET)
         controller.prepare()
-        controller.play()
+        if (!startPaused) controller.play()
+    }
+
+    private fun setPrimaryUrl(url: String?) {
+        db.openHelper.writableDatabase.execSQL(
+            "UPDATE items SET url = ? WHERE sourceId = ? AND stableKey = ?",
+            arrayOf<Any?>(url, primary.sourceId, primary.stableKey),
+        )
     }
 
     private fun await(condition: () -> Boolean) {
@@ -168,9 +179,62 @@ class PlaybackRecoveryTest {
         assertThat(result(select(alternates[1]))).isEqualTo(SessionResult.RESULT_SUCCESS)
         await { controller.currentMediaItem?.mediaId == id(alternates[1]) }
 
-        select(alternates[2])
+        val pending = select(alternates[2])
+        assertThat(pending.isDone).isFalse()
         result(controller.sendCustomCommand(CANCEL_SERVER_SWITCH, Bundle.EMPTY))
+        assertThat(result(pending)).isEqualTo(SessionResult.RESULT_INFO_SKIPPED)
         assertThat(controller.currentMediaItem?.mediaId).isEqualTo(id(alternates[1]))
+    }
+
+    @Test
+    fun `an unresolved initial selection keeps its identity and retries after the stream resolves`() {
+        runBlocking { app.container.settings.setFailover(false) }
+        setPrimaryUrl(null)
+        play()
+        await { controller.playerError != null && controller.currentMediaItem?.isUnavailable == true }
+        assertThat(controller.currentMediaItem?.primaryId).isEqualTo(id(primary))
+        assertThat(result(controller.sendCustomCommand(RETRY_STREAM, Bundle.EMPTY))).isEqualTo(SessionError.ERROR_BAD_VALUE)
+
+        playable += "/primary.wav"
+        setPrimaryUrl(primary.url)
+        assertThat(result(controller.sendCustomCommand(RETRY_STREAM, Bundle.EMPTY))).isEqualTo(SessionResult.RESULT_SUCCESS)
+        await { controller.playbackState == Player.STATE_READY && controller.currentMediaItem?.isUnavailable == false }
+        assertThat(controller.currentMediaItem?.mediaId).isEqualTo(id(primary))
+    }
+
+    @Test
+    fun `when the first playable server is an alternate history still records the chosen channel`() {
+        runBlocking { app.container.settings.setFailover(false) }
+        setPrimaryUrl(null)
+        play()
+        await { controller.playerError != null && controller.currentMediaItem?.isUnavailable == true }
+        assertThat(runBlocking { db.history().get(id(primary)) }).isNull()
+
+        val alternate = alternates.first()
+        playable += "/alt1.wav"
+        assertThat(result(select(alternate))).isEqualTo(SessionResult.RESULT_SUCCESS)
+        await { controller.isPlaying && controller.currentMediaItem?.mediaId == id(alternate) }
+        await { runBlocking { db.history().get(id(primary)) } != null }
+        assertThat(runBlocking { db.history().get(id(alternate)) }).isNull()
+    }
+
+    @Test
+    fun `container fallback still prepares while paused`() {
+        runBlocking { app.container.settings.setFailover(false) }
+        play(startPaused = true)
+        await { requests.count { it == "/primary.wav" } >= 2 && controller.playerError != null }
+        assertThat(controller.playWhenReady).isFalse()
+    }
+
+    @Test
+    fun `an unavailable alternate leaves the scheduled network retry running`() {
+        runBlocking { app.container.settings.setFailover(false) }
+        disconnectPrimary = true
+        play()
+        await { controller.playerError?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED }
+        assertThat(result(select(alternates.last()))).isEqualTo(SessionError.ERROR_BAD_VALUE)
+        playable += "/primary.wav"
+        await { controller.isPlaying && controller.currentMediaItem?.mediaId == id(primary) }
     }
 
     @Test

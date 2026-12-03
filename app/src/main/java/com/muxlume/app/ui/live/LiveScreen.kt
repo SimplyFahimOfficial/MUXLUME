@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -128,6 +129,7 @@ class BrowseViewModel(private val c: AppContainer, val kind: ItemKind) : ViewMod
 
     val groups = combine(sourceId, c.lock.unlocked, ::Pair)
         .flatMapLatest { (id, unlocked) -> if (id == null) flowOf(null) else c.db.items().groups(id, kind, unlocked).map { id to it } }
+        .onEach { if (kind == ItemKind.LIVE && it != null) discardMissingCategory(it.first, it.second) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Loaded a page at a time, so groups with hundreds of thousands of channels stay light. */
@@ -142,7 +144,7 @@ class BrowseViewModel(private val c: AppContainer, val kind: ItemKind) : ViewMod
         }
     }.cachedIn(viewModelScope)
 
-    /** The list as shown, so channel up/down in the player follows it. */
+    /** Favorite channel keys for the current playlist. */
     val favorites: StateFlow<Set<String>> = sourceId.flatMapLatest { id -> if (id == null) flowOf(emptyList()) else c.db.favorites().keys(id) }
         .map { it.toSet() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
@@ -150,7 +152,19 @@ class BrowseViewModel(private val c: AppContainer, val kind: ItemKind) : ViewMod
         if (sourceId.value != id) browse.value = Browse(id, expandedBySource[id] ?: defaultFilter, browse.value.alphabetical)
     }
 
-    fun showCategories() { filter(sourceId.value?.let(expandedBySource::get) ?: GroupFilter.Categories) }
+    fun showCategories() {
+        sourceId.value?.let(expandedBySource::remove)
+        filter(GroupFilter.Categories)
+    }
+
+    private fun discardMissingCategory(id: Long, groups: List<String>) {
+        val remembered = expandedBySource[id] ?: return
+        if (remembered.title in groups) return
+        expandedBySource.remove(id)
+        val selection = browse.value
+        if (selection.sourceId != null && selection.sourceId != id) return
+        if (sourceId.value == id && selection.filter == remembered) filter(GroupFilter.Categories)
+    }
 
     fun toggleCategory(id: Long, title: String) {
         val category = GroupFilter.Group(title)
@@ -180,6 +194,7 @@ class BrowseViewModel(private val c: AppContainer, val kind: ItemKind) : ViewMod
     }
 }
 
+/** The list as shown, so channel up/down in the player follows it. */
 private fun Browse.channelList(sourceId: Long): ChannelList = when (val f = filter) {
     GroupFilter.Favorites -> ChannelList(ChannelList.Order.FAVORITES, group = null, favoritesSourceId = sourceId)
     else -> ChannelList(if (alphabetical) ChannelList.Order.NAME else ChannelList.Order.PROVIDER, (f as? GroupFilter.Group)?.title)
