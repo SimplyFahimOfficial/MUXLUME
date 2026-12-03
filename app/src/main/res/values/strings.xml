@@ -167,6 +167,9 @@
     <string name="live_this_playlist_has_no_live">This playlist has no live channels in this group.</string>
     <string name="live_all">All</string>
     <string name="live_favorites">Favorites</string>
+    <string name="live_categories">Categories</string>
+    <string name="live_category_expanded">Expanded</string>
+    <string name="live_category_collapsed">Collapsed</string>
     <string name="live_ungrouped">Ungrouped</string>
     <string name="live_sort_by_provider_order">Sort by provider order</string>
     <string name="live_sort_a_to_z">Sort A to Z</string>
@@ -580,7 +583,10 @@
     <string name="player_servers_none">No other channel with this name was found in your playlists.</string>
     <string name="player_server_add">Add as server</string>
     <string name="player_server_remove">Remove</string>
-    <string name="player_try_another_server">Try another server</string>
+    <string name="player_try_another_server">Change server</string>
+    <string name="player_server_unavailable">This stream is unavailable. Try again or refresh its playlist.</string>
+    <string name="player_retry_failed">The stream still couldn’t be restarted.</string>
+    <string name="player_connection_failed">Couldn’t connect to the playback service.</string>
     <string name="recording_used">Recordings use %1$s</string>
     <string name="recording_empty_title">No recordings</string>
     <string name="recording_empty_body">Open a programme in the guide and tap Record.</string>

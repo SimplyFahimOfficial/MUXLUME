@@ -6,6 +6,9 @@ workflow requires a `## [x.y.z]` section for the version being tagged.
 ## [Unreleased]
 
 ### Added
+
+- Live TV categories expand inline and load channels in pages. All and Favorites remain available as separate filters.
+  Tap Categories to collapse the current group. Groups removed from the playlist clear their expansion.
 - Hide, rename and pin channels: press and hold a channel in Live TV or the guide. Hidden channels leave
   the lists, search, the guide, channel up/down and recent channels; Settings → Hidden channels brings them
   back one by one or all at once. Pinned channels come first in lists, the guide and channel up/down.
@@ -110,6 +113,9 @@ workflow requires a `## [x.y.z]` section for the version being tagged.
 - The watchlist button's plus turns into a tick when a title is added, and back.
 
 ### Fixed
+
+- Keep playback and channel history anchored to the selected channel when changing servers. An unavailable server leaves the current stream in place.
+- Failed streams stay in the player with Retry and Back, plus Change server when an alternative is available. Recovery stops after the available retry and failover attempts are used up.
 - Live TV, Movies and Series keep their scroll position when you return from a page or another tab, instead of jumping back to the top.
 - Tapping a poster twice quickly opens one detail page, not two.
 - Cancelling a playlist import (the Cancel button, or leaving while it runs) now ends the download at once, also while the provider is slow to

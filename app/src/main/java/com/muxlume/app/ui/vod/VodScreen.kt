@@ -44,7 +44,8 @@ fun VodScreen(kind: ItemKind, nav: Nav) {
     val sources by vm.sources.collectAsStateWithLifecycle()
     val sourceId by vm.sourceId.collectAsStateWithLifecycle()
     val browse by vm.browse.collectAsStateWithLifecycle()
-    val groups by vm.groups.collectAsStateWithLifecycle()
+    val sourceGroups by vm.groups.collectAsStateWithLifecycle()
+    val groups = sourceGroups?.takeIf { it.first == sourceId }?.second.orEmpty()
     val items = vm.items.collectAsLazyPagingItems()
     val gridState = rememberLazyGridState()
     // Back to the top when the filter changes, not when the screen returns (another tab, a closed page) to the position it saved.

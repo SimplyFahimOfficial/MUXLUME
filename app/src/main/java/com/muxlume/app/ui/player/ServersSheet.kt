@@ -14,6 +14,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.muxlume.app.R
 import com.muxlume.app.container
 import com.muxlume.app.data.db.ItemEntity
+import com.muxlume.app.data.db.ServerRow
 import com.muxlume.app.playback.AlternativeFinder
 import com.muxlume.app.playback.ChannelNames.Tier
 import com.muxlume.app.playback.MediaIds
@@ -38,20 +41,41 @@ import kotlinx.coroutines.launch
 /** One line of the list; [button] is "Add as server" or "Remove" for rows that have one. */
 private class Line(val item: ItemEntity, val playlist: String, val button: Pair<Int, () -> Unit>? = null)
 
+internal data class ServerChoices(
+    val primary: ItemEntity?,
+    val saved: List<ServerRow>,
+    val found: List<AlternativeFinder.Alternative>?,
+) {
+    val hasAlternatives get() = primary != null && (saved.isNotEmpty() || !found.isNullOrEmpty())
+}
+
+@Composable
+internal fun rememberServerChoices(primaryId: String): ServerChoices {
+    val c = LocalContext.current.container
+    val unlocked by c.lock.unlocked.collectAsStateWithLifecycle()
+    val (sourceId, stableKey) = MediaIds.parse(primaryId) ?: return ServerChoices(null, emptyList(), emptyList())
+    return key(primaryId, unlocked) {
+        val saved by remember { c.db.channelServers().forChannel(sourceId, stableKey, unlocked) }.collectAsStateWithLifecycle(emptyList())
+        val entries by produceState<Pair<ItemEntity?, List<AlternativeFinder.Alternative>?>>(null to null) {
+            val primary = c.db.items().byKey(sourceId, stableKey, unlocked)
+            value = primary to null
+            value = primary to primary?.let { AlternativeFinder(c.db).find(it, unlocked) }.orEmpty()
+        }
+        ServerChoices(entries.first, saved, entries.second)
+    }
+}
+
 /**
  * The servers of the channel the user chose ([primaryId]): the channel itself, the ones they saved, and the ones found by name
  * in their playlists, "Same name" before "Similar name". Tapping a row plays it. It never shows a stream URL.
  */
 @Composable
-fun ServersSheet(primaryId: String, playingId: String?, onPlay: (ItemEntity) -> Unit, onDismiss: () -> Unit) {
+internal fun ServersSheet(primaryId: String, playingId: String?, choices: ServerChoices, onPlay: (ItemEntity) -> Unit, onDismiss: () -> Unit) {
     val c = LocalContext.current.container
     val scope = rememberCoroutineScope()
-    val unlocked by c.lock.unlocked.collectAsStateWithLifecycle()
     val (sourceId, key) = MediaIds.parse(primaryId) ?: return
-    val playlists by c.db.sources().all().collectAsStateWithLifecycle(emptyList())
-    val saved by c.db.channelServers().forChannel(sourceId, key, unlocked).collectAsStateWithLifecycle(emptyList())
-    val primary by produceState<ItemEntity?>(null, primaryId, unlocked) { value = c.db.items().byKey(sourceId, key, unlocked) }
-    val found by produceState<List<AlternativeFinder.Alternative>?>(null, primary, unlocked) { value = primary?.let { AlternativeFinder(c.db).find(it, unlocked) } }
+    val playlists by remember { c.db.sources().all() }.collectAsStateWithLifecycle(emptyList())
+    val (primary, saved, found) = choices
     fun later(block: suspend () -> Unit): () -> Unit = { scope.launch { block() } }
     fun nameOf(id: Long) = playlists.firstOrNull { it.id == id }?.name.orEmpty()
 

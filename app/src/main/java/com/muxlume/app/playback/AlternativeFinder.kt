@@ -1,9 +1,13 @@
 package com.muxlume.app.playback
 
+import android.database.sqlite.SQLiteException
 import com.muxlume.app.data.db.ItemDao
 import com.muxlume.app.data.db.ItemEntity
 import com.muxlume.app.data.db.MuxlumeDatabase
 import com.muxlume.app.playback.ChannelNames.Tier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * Finds the same channel elsewhere in the saved playlists, by name, on the device only. Candidates come from the text index
@@ -16,18 +20,24 @@ class AlternativeFinder(private val db: MuxlumeDatabase) {
     class Alternative(val item: ItemEntity, val tier: Tier, val sourceName: String)
 
     /** Other visible live channels like [channel]: SAME before SIMILAR, other playlists before its own, then the closer name, then provider order. */
-    suspend fun find(channel: ItemEntity, unlocked: Boolean, limit: Int = MAX_RESULTS): List<Alternative> {
-        val wanted = ChannelNames.normalise(channel.name) ?: return emptyList()
+    suspend fun find(channel: ItemEntity, unlocked: Boolean, limit: Int = MAX_RESULTS): List<Alternative> = withContext(Dispatchers.Default) {
+        val wanted = ChannelNames.normalise(channel.name) ?: return@withContext emptyList()
         val words = wanted.tokens.filter { t -> t != "plus" && t.none(Char::isDigit) }
-        if (words.isEmpty()) return emptyList()
+        if (words.isEmpty()) return@withContext emptyList()
         // All the words, and the first two (to reach shorter and longer names); the second query is a superset of matches.
         val queries = listOf(words, words.take(FIRST_WORDS)).distinct().mapNotNull { ItemDao.ftsQuery(it.joinToString(" ")) }
         val candidates = LinkedHashMap<Long, ItemEntity>()
-        for (q in queries) db.channelServers().liveByWords(q, MAX_CANDIDATES, unlocked).forEach { candidates.putIfAbsent(it.id, it) }
+        try {
+            for (q in queries) db.channelServers().liveByWords(q, MAX_CANDIDATES, unlocked).forEach { candidates.putIfAbsent(it.id, it) }
+        } catch (_: SQLiteException) {
+            // Name discovery is optional. Saved servers remain usable if the text index fails.
+            return@withContext emptyList()
+        }
         val names = db.sources().allNow().associate { it.id to it.name }
-        return candidates.values.asSequence()
+        candidates.values.asSequence()
             .filterNot { it.sourceId == channel.sourceId && it.stableKey == channel.stableKey }
             .mapNotNull { c ->
+                ensureActive()
                 val n = ChannelNames.normalise(c.name) ?: return@mapNotNull null
                 val tier = ChannelNames.tier(wanted, n) ?: return@mapNotNull null
                 Triple(Alternative(c, tier, names[c.sourceId].orEmpty()), ChannelNames.similarity(wanted, n), c.sourceId == channel.sourceId)
